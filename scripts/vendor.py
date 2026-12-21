@@ -1,12 +1,19 @@
 #!/usr/bin/env python3
 """vendor.py: fetch the pinned third-party renderers into vendor/.
 
-Usage: python3 -I scripts/vendor.py
+Usage: python3 -I scripts/vendor.py           fetch and write vendor/
+       python3 -I scripts/vendor.py --check   verify vendor/ against upstream
 
 No npm. Each tarball comes straight from registry.npmjs.org, is checked
 against a pinned sha512 (the registry's own `dist.integrity`), and is read
 in memory. Only the named files are written. Nothing from the archive is
 executed or extracted wholesale.
+
+Every written file's sha256 goes into vendor/SHA256SUMS, which
+build-zip.sh verifies before packaging. `--check` rebuilds everything
+from the pinned tarballs in memory and compares it byte for byte with
+vendor/, so a hand-edited vendored file can't hide behind the -diff
+attribute in .gitattributes.
 
 The extension never fetches anything at runtime. These files are committed
 and loaded on demand from the extension package, and only on pages that
@@ -21,6 +28,7 @@ import io
 import json
 import pathlib
 import re
+import sys
 import tarfile
 import urllib.request
 
@@ -108,20 +116,55 @@ def katex_assets(tar):
     return css.encode(), js.encode()
 
 
-def main():
+def build():
+    """Every vendor/ file, path -> bytes, derived from the pinned tarballs."""
+    out = {}
     for pkg in PACKAGES:
         tar = fetch(pkg)
         for member, dest in pkg["files"].items():
-            path = VENDOR / dest
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(read(tar, member))
+            out[dest] = read(tar, member)
         if pkg["name"] == "katex":
-            css, js = katex_assets(tar)
-            (VENDOR / "katex/katex.css").write_bytes(css)
-            (VENDOR / "katex/fonts.js").write_bytes(js)
-        print(f"vendored {pkg['name']}@{pkg['version']}")
-    (VENDOR / "VERSIONS").write_text("".join(f"{p['name']}@{p['version']}\n" for p in PACKAGES))
+            out["katex/katex.css"], out["katex/fonts.js"] = katex_assets(tar)
+        print(f"fetched {pkg['name']}@{pkg['version']}")
+    out["VERSIONS"] = "".join(f"{p['name']}@{p['version']}\n" for p in PACKAGES).encode()
+    out["SHA256SUMS"] = "".join(
+        f"{hashlib.sha256(data).hexdigest()}  {name}\n" for name, data in sorted(out.items())
+    ).encode()
+    return out
+
+
+def write(files):
+    for name, data in files.items():
+        path = VENDOR / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    print(f"wrote {len(files)} files to vendor/")
+
+
+def check(files):
+    """Exit non-zero unless vendor/ matches upstream exactly."""
+    bad = [name for name, data in sorted(files.items())
+           if not (VENDOR / name).is_file() or (VENDOR / name).read_bytes() != data]
+    expected = {VENDOR / name for name in files}
+    extra = sorted(str(p.relative_to(VENDOR)) for p in VENDOR.rglob("*") if p.is_file() and p not in expected)
+    for name in bad:
+        print(f"MISMATCH vendor/{name}")
+    for name in extra:
+        print(f"UNEXPECTED vendor/{name}")
+    if bad or extra:
+        raise SystemExit("vendor/ does not match the pinned upstream packages")
+    print(f"vendor/ matches upstream ({len(files)} files)")
+
+
+def main(argv):
+    if argv not in ([], ["--check"]):
+        raise SystemExit(__doc__)
+    files = build()
+    if argv == ["--check"]:
+        check(files)
+    else:
+        write(files)
 
 
 if __name__ == "__main__":
-    main()
+    main(sys.argv[1:])

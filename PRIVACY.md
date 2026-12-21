@@ -10,7 +10,14 @@ render.md renders Markdown documents locally in your browser.
   have open and converted to HTML on your device. Nothing leaves your machine.
   Math (KaTeX), diagrams (Mermaid) and code highlighting (highlight.js) are
   bundled inside the extension and loaded from it, never from the network.
-- **Stored settings only.** Theme, width, and enabled preferences are saved
+- **No remote images unless you allow them.** A document can reference
+  images on other websites, and loading one would tell that site your IP
+  address and when you opened the file. render.md does not load them: each
+  shows as a placeholder with its description. You can load them for one
+  page (the **Load remote images** button) or always (a popup setting).
+  Images from the same site as the document, and local images, load
+  normally.
+- **Stored settings only.** Theme, width, remote-image, and enabled preferences are saved
   with `chrome.storage.sync`, which syncs through your own browser profile
   (Google/Brave sync) if you have it enabled. These settings contain no
   personal information.

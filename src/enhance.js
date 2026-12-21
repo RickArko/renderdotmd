@@ -12,10 +12,13 @@
  * Content scripts load them via the service worker (chrome.scripting into
  * this isolated world); the popup loads them with <script> tags.
  *
- * Library output is trusted. KaTeX runs with trust:false, so \href,
- * \htmlClass and the like are disabled. highlight.js escapes its input.
- * Mermaid runs with securityLevel "strict", which sanitizes labels with
- * DOMPurify and disables click handlers.
+ * KaTeX runs with trust:false, so \href, \htmlClass and the like are
+ * disabled; it builds its output with DOM calls. highlight.js and Mermaid
+ * return markup strings. Those are never assigned to innerHTML: each is
+ * parsed inertly and rebuilt from fresh nodes through an allowlist (the
+ * rule markdown.js follows), so an escaping bug in either library, or a
+ * bypass of Mermaid's own "strict" DOMPurify pass, can't run script or
+ * fetch anything.
  *
  * Exposes window.RenderMdEnhance = { enhance, retheme }.
  */
@@ -62,6 +65,140 @@
       svg.appendChild(path);
     });
     return svg;
+  }
+
+  // ---------------------------------------------------------------------
+  // Rebuilding library markup (never innerHTML)
+  // ---------------------------------------------------------------------
+
+  var XHTML_NS = "http://www.w3.org/1999/xhtml";
+  var XMLNS_NS = "http://www.w3.org/2000/xmlns/";
+
+  /** Parse markup in a document with no browsing context: inert. */
+  function inertBody(html) {
+    return new DOMParser().parseFromString(html, "text/html").body;
+  }
+
+  var HLJS_CLASS = /^(?:hljs-[\w-]{1,40}|language-[\w-]{1,40}|[a-z]{1,20}_{1,3})$/;
+
+  /** highlight.js token markup → <span class="hljs-…"> text only. */
+  function copyTokens(src, dst) {
+    for (var node = src.firstChild; node; node = node.nextSibling) {
+      if (node.nodeType === 3) {
+        dst.appendChild(document.createTextNode(node.data));
+      } else if (node.nodeType === 1) {
+        if (node.localName !== "span") {
+          copyTokens(node, dst);
+          continue;
+        }
+        var span = document.createElement("span");
+        var cls = String(node.getAttribute("class") || "").split(/\s+/).filter(function (c) {
+          return HLJS_CLASS.test(c);
+        });
+        if (cls.length) span.className = cls.join(" ");
+        copyTokens(node, span);
+        dst.appendChild(span);
+      }
+    }
+  }
+
+  // Mermaid SVG allowlist. Anything else (script, image, feImage, animate,
+  // set, iframe…) is dropped with its subtree; <a> is unwrapped.
+  var SVG_TAGS = new Set(
+    ("svg g defs symbol use path rect circle ellipse line polyline polygon text tspan textPath title " +
+      "desc marker linearGradient radialGradient stop pattern clipPath mask style switch foreignObject " +
+      "filter feBlend feColorMatrix feComponentTransfer feComposite feDropShadow feFlood feFuncA feFuncB " +
+      "feFuncG feFuncR feGaussianBlur feMerge feMergeNode feMorphology feOffset").split(" ")
+  );
+  // HTML inside <foreignObject> labels. Unknown tags are unwrapped.
+  var LABEL_TAGS = new Set("div span p br b strong i em u s del code pre sub sup small ul ol li hr".split(" "));
+  var LABEL_DROP = new Set("script style img iframe object embed video audio template textarea select".split(" "));
+  // Ids a diagram may not take: each would clobber a global we rely on.
+  var RESERVED_ID = /^(?:exports|module|define|require|katex|hljs|mermaid|renderdotmd-root|__renderdotmd\w*)$/i;
+
+  /**
+   * Neutralize CSS that could fetch (url(), image-set(), @import) or hide
+   * a fetch behind escapes. Only same-document url(#id) references, which
+   * markers and gradients use, survive.
+   */
+  function cleanCss(css) {
+    return String(css)
+      .replace(/\\/g, "")
+      .replace(/@import/gi, "@x-import")
+      .replace(/\b(url|src|image-set|image)(\s*)\((?!\s*['"]?#)/gi, "$1-x$2(");
+  }
+
+  /** Copy attributes that can't run script, navigate or fetch. */
+  function copySafeAttributes(src, el) {
+    for (var i = 0; i < src.attributes.length; i++) {
+      var attr = src.attributes[i];
+      var name = attr.name.toLowerCase();
+      var v = attr.value;
+      if (attr.namespaceURI === XMLNS_NS || name === "xmlns" || /^on/.test(name)) continue;
+      if (name === "src" || name === "action" || name === "formaction" || name === "srcset") continue;
+      if (name.indexOf("href") !== -1 && !/^\s*#/.test(v)) continue;
+      if (name === "id" && RESERVED_ID.test(v)) continue;
+      if (name === "class") {
+        v = v.split(/\s+/).filter(function (c) {
+          return c && !/^renderdotmd/i.test(c);
+        }).join(" ");
+      } else if (name === "style" || /url\s*\(/i.test(v)) {
+        v = cleanCss(v); // style="", and fill="url(#grad)"-style references
+      }
+      try {
+        el.setAttributeNS(attr.namespaceURI, attr.name, v);
+      } catch (e) {
+        /* an attribute name the DOM refuses: skip it */
+      }
+    }
+  }
+
+  /** Rebuild an inert SVG (and its foreignObject labels) with fresh nodes. */
+  function copySvg(src, dst) {
+    for (var node = src.firstChild; node; node = node.nextSibling) {
+      if (node.nodeType === 3) {
+        dst.appendChild(document.createTextNode(node.data));
+        continue;
+      }
+      if (node.nodeType !== 1) continue;
+      var tag = node.localName;
+      var el;
+      if (node.namespaceURI === SVG_NS) {
+        if (tag === "a") {
+          copySvg(node, dst);
+          continue;
+        }
+        if (!SVG_TAGS.has(tag)) continue;
+        el = document.createElementNS(SVG_NS, tag);
+      } else if (node.namespaceURI === XHTML_NS) {
+        if (LABEL_DROP.has(tag)) continue;
+        if (!LABEL_TAGS.has(tag)) {
+          copySvg(node, dst);
+          continue;
+        }
+        el = document.createElement(tag);
+      } else {
+        continue; // MathML or anything else
+      }
+      copySafeAttributes(node, el);
+      if (tag === "style") {
+        el.textContent = cleanCss(node.textContent);
+      } else {
+        copySvg(node, el);
+      }
+      dst.appendChild(el);
+    }
+  }
+
+  /** Mermaid's SVG string → a fresh, allowlisted <svg> element (or null). */
+  function svgFrom(markup) {
+    var svg = inertBody(markup).querySelector("svg");
+    if (!svg) return null;
+    var wrap = svg.ownerDocument.createElement("div"); // so the root <svg> goes through copySvg too
+    wrap.appendChild(svg);
+    var frag = document.createDocumentFragment();
+    copySvg(wrap, frag);
+    return frag.querySelector("svg");
   }
 
   function each(list, fn) {
@@ -228,8 +365,17 @@
         var lang = langOf(el);
         if (!hljs.getLanguage(lang)) continue;
         try {
-          el.innerHTML = hljs.highlight(el.textContent, { language: lang, ignoreIllegals: true }).value;
-          el.classList.add("hljs");
+          var text = el.textContent;
+          var code = inertBody(
+            "<pre><code>" + hljs.highlight(text, { language: lang, ignoreIllegals: true }).value + "</code></pre>"
+          ).querySelector("code");
+          var frag = document.createDocumentFragment();
+          copyTokens(code, frag);
+          if (frag.textContent === text) {
+            // Only ever re-colors: the text must come back unchanged.
+            el.replaceChildren(frag);
+            el.classList.add("hljs");
+          }
         } catch (e) {
           /* leave the block plain */
         }
@@ -289,7 +435,9 @@
         var id = "renderdotmd-mermaid-" + ++mermaidSeq;
         try {
           var out = await mermaid.render(id, mermaidSource.get(fig));
-          fig.innerHTML = out.svg;
+          var svg = svgFrom(out.svg);
+          if (!svg) throw new Error("no diagram produced");
+          fig.replaceChildren(svg);
           fig.classList.remove("is-error");
         } catch (e) {
           mermaidError(fig, e);

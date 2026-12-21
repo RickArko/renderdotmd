@@ -29,7 +29,8 @@ bypass it, which needs a managed device).
 - **Detailed description:** paste the first three sections of README.md, then:
   "Permissions explained: storage (remember theme/width), activeTab (render
   the open tab on click), page access (read Markdown text to display it —
-  everything stays on your device)."
+  everything stays on your device). Images hosted on other sites are not
+  loaded unless you allow them."
 
 ## Required graphic assets (make once)
 

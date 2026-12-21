@@ -25,7 +25,17 @@
  * This avoids mXSS, and also a Chromium isolated-world quirk where
  * stripped inline handlers on parsed nodes still fire (see copyTree).
  *
+ * Content ids and names get GitHub's "user-content-" prefix, and in-page
+ * #fragment links are rewritten to match. Otherwise an id such as
+ * "exports" or "define" would clobber the window global of that name, which
+ * the vendored UMD bundles test for (DOM clobbering).
+ *
  * Exposes one global: window.RenderMd = { render, renderFragment, sanitize }.
+ * render / renderFragment take an optional `opts`:
+ *   remoteImages  false → images on another origin are not loaded; each
+ *                 becomes a .renderdotmd-blocked-img placeholder.
+ *   baseUrl       URL that decides "another origin" (default: the
+ *                 target document's base URL).
  */
 (function () {
   "use strict";
@@ -187,6 +197,12 @@
   );
 
   var hasOwn = Object.prototype.hasOwnProperty;
+  var ID_PREFIX = "user-content-";
+
+  /** Namespace a content id/name so it can't clobber globals or our hooks. */
+  function contentId(v) {
+    return v.indexOf(ID_PREFIX) === 0 ? v : ID_PREFIX + v;
+  }
 
   /** Copy the attributes of `src` that survive the policy onto `el`. */
   function copyAttributes(src, el, tag) {
@@ -197,14 +213,17 @@
       var v = attr.value;
       if (allowed.indexOf(name) === -1) continue;
       if (name === "href" || name === "src") {
-        if (safeUrl(v, tag === "img") === null) continue;
+        v = safeUrl(v, tag === "img");
+        if (v === null) continue;
+        if (name === "href" && v.length > 1 && v[0] === "#") v = "#" + contentId(v.slice(1));
       } else if (name === "class") {
         v = v.split(/\s+/).filter(function (c) {
           return CLASS_OK.test(c);
         }).join(" ");
         if (!v) continue;
-      } else if ((name === "id" || name === "name") && /^renderdotmd/i.test(v)) {
-        continue; // never let content impersonate the extension's own hooks
+      } else if (name === "id" || name === "name") {
+        if (!v) continue;
+        v = contentId(v);
       }
       el.setAttribute(name, v);
     }
@@ -225,7 +244,39 @@
    * and copying is. The HTML parser caps depth at 512, which bounds the
    * recursion.
    */
-  function copyTree(src, dst, doc) {
+  /**
+   * Would this image fetch from a third party? An http(s) URL on another
+   * origin, or a file: URL with a host: on Windows that is a UNC share,
+   * which leaks credentials over SMB.
+   */
+  function isRemoteImage(src, base) {
+    var u = safeUrl(src, true);
+    if (!u) return false;
+    var url;
+    try {
+      url = new URL(u, base);
+    } catch (e) {
+      return false;
+    }
+    if (url.protocol === "file:") return url.host !== "";
+    if (url.protocol !== "http:" && url.protocol !== "https:") return false;
+    try {
+      return url.origin !== new URL(base).origin;
+    } catch (e) {
+      return true;
+    }
+  }
+
+  /** Stand-in for a remote image that was not loaded. */
+  function blockedImage(node, doc) {
+    var span = doc.createElement("span");
+    span.className = "renderdotmd-blocked-img";
+    span.title = "Remote image not loaded: " + node.getAttribute("src");
+    span.textContent = (node.getAttribute("alt") || "").trim() || "image";
+    return span;
+  }
+
+  function copyTree(src, dst, doc, opts) {
     for (var node = src.firstChild; node; node = node.nextSibling) {
       if (node.nodeType === 3) {
         dst.appendChild(doc.createTextNode(node.data));
@@ -236,18 +287,22 @@
       if (node.namespaceURI !== XHTML_NS) {
         // SVG/MathML wrappers: keep the text, drop their script/style. An
         // unclosed <math> must not swallow the rest of the document.
-        if (tag !== "script" && tag !== "style") copyTree(node, dst, doc);
+        if (tag !== "script" && tag !== "style") copyTree(node, dst, doc, opts);
         continue;
       }
       if (DROP[tag] === 1) continue;
       if (!hasOwn.call(ATTRS, tag)) {
-        copyTree(node, dst, doc); // unknown tag: keep its contents
+        copyTree(node, dst, doc, opts); // unknown tag: keep its contents
         continue;
       }
       if (tag === "input" && String(node.getAttribute("type")).toLowerCase() !== "checkbox") continue;
+      if (tag === "img" && opts.remoteImages === false && isRemoteImage(node.getAttribute("src"), opts.baseUrl)) {
+        dst.appendChild(blockedImage(node, doc));
+        continue;
+      }
       var el = doc.createElement(tag);
       copyAttributes(node, el, tag);
-      copyTree(node, el, doc);
+      copyTree(node, el, doc, opts);
       dst.appendChild(el);
     }
   }
@@ -257,17 +312,22 @@
    * DOMParser document has no browsing context and scripting disabled),
    * then return a sanitized copy as a fragment owned by `doc`.
    */
-  function sanitizeToFragment(html, doc) {
+  function sanitizeToFragment(html, doc, opts) {
+    opts = opts || {};
+    var policy = {
+      remoteImages: opts.remoteImages !== false,
+      baseUrl: String(opts.baseUrl || doc.baseURI || location.href),
+    };
     var parsed = new DOMParser().parseFromString(html, "text/html");
     var frag = doc.createDocumentFragment();
-    copyTree(parsed.body, frag, doc);
+    copyTree(parsed.body, frag, doc, policy);
     return frag;
   }
 
   /** Sanitized HTML string, built in an inert document (no image loads). */
-  function sanitizeToString(html) {
+  function sanitizeToString(html, opts) {
     var inert = document.implementation.createHTMLDocument("");
-    inert.body.appendChild(sanitizeToFragment(html, inert));
+    inert.body.appendChild(sanitizeToFragment(html, inert, opts));
     return inert.body.innerHTML;
   }
 
@@ -282,6 +342,21 @@
   var RE_EMAIL = /<([A-Za-z0-9.!#$%&'*+\/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*)>/y;
   var RE_BARE_URL = /(?:https?:\/\/|www\.)[^\s<]+/iy;
 
+  /**
+   * GFM's tagfilter, plus <template> and <select>. The parser reads these
+   * as raw text (script, style, title, textarea, xmp, iframe, noembed,
+   * noframes, plaintext) or as a container that swallows markup (template,
+   * select) until a matching end tag. One left unclosed in raw HTML, as in
+   * "put it in a <script> tag", would eat the rest of the document. Their
+   * `<` is escaped, so the tag shows as text instead.
+   */
+  var RE_FILTERED_TAG =
+    /<(\/?)(script|style|title|textarea|xmp|iframe|noembed|noframes|plaintext|template|select)(?=[\s\/>]|$)/gi;
+
+  function tagFilter(html) {
+    return html.replace(RE_FILTERED_TAG, "&lt;$1$2");
+  }
+
   function mathSpan(tex, display) {
     return (
       '<span class="math ' + (display ? "math-display" : "math-inline") + '">' +
@@ -294,15 +369,24 @@
    * Emphasis over the tokenizer's output. Every tag and code span is
    * already a \u0000N\u0001 placeholder, so these patterns only ever see
    * escaped text — never attribute values or code.
+   *
+   * Each span's body may not contain its own closing delimiter run, so a
+   * lazy scan stops at the next one instead of running to the end of the
+   * paragraph. That keeps the pass linear: with `[\s\S]*?`, every
+   * unmatched opener rescanned the rest of the text (quadratic on input
+   * like "*a *a *a …").
    */
   function emphasis(s) {
     return s
-      .replace(/(^|[^*])\*\*\*(?![\s*])([\s\S]*?[^\s*])\*\*\*(?!\*)/g, "$1<em><strong>$2</strong></em>")
-      .replace(/(^|[^*])\*\*(?!\s)([\s\S]*?\S)\*\*(?!\*)/g, "$1<strong>$2</strong>")
-      .replace(/(^|[^\p{L}\p{N}_])__(?!\s)([\s\S]*?\S)__(?![\p{L}\p{N}_])/gu, "$1<strong>$2</strong>")
-      .replace(/(^|[^*])\*(?![\s*])([\s\S]*?[^\s*])\*(?!\*)/g, "$1<em>$2</em>")
-      .replace(/(^|[^\p{L}\p{N}_])_(?![\s_])([\s\S]*?[^\s_])_(?![\p{L}\p{N}_])/gu, "$1<em>$2</em>")
-      .replace(/(^|[^~])~~(?![\s~])([\s\S]*?[^\s~])~~(?!~)/g, "$1<del>$2</del>")
+      .replace(/(^|[^*])\*\*\*(?![\s*])((?:[^*]|\*(?!\*\*))*?[^\s*])\*\*\*(?!\*)/g, "$1<em><strong>$2</strong></em>")
+      .replace(/(^|[^*])\*\*(?!\s)((?:[^*]|\*(?!\*))*?\S)\*\*(?!\*)/g, "$1<strong>$2</strong>")
+      .replace(/(^|[^\p{L}\p{N}_])__(?!\s)((?:[^_]|_(?!_))*?\S)__(?![\p{L}\p{N}_])/gu, "$1<strong>$2</strong>")
+      .replace(/(^|[^*])\*(?![\s*])([^*]*?[^\s*])\*(?!\*)/g, "$1<em>$2</em>")
+      .replace(
+        /(^|[^\p{L}\p{N}_])_(?![\s_])((?:[^_]|(?<=[\p{L}\p{N}])_(?=[\p{L}\p{N}]))*?[^\s_])_(?![\p{L}\p{N}_])/gu,
+        "$1<em>$2</em>"
+      )
+      .replace(/(^|[^~])~~(?![\s~])((?:[^~]|~(?!~))*?[^\s~])~~(?!~)/g, "$1<del>$2</del>")
       .replace(/(^|[^~\p{L}\p{N}])~(?![\s~])([^~\n]*?[^\s~])~(?![~\p{L}\p{N}])/gu, "$1<del>$2</del>");
   }
 
@@ -419,7 +503,7 @@
       RE_COMMENT.lastIndex = at;
       if ((m = RE_COMMENT.exec(src))) return { html: "", end: at + m[0].length };
       RE_TAG.lastIndex = at;
-      if ((m = RE_TAG.exec(src))) return { html: put(m[0]), end: at + m[0].length };
+      if ((m = RE_TAG.exec(src))) return { html: put(tagFilter(m[0])), end: at + m[0].length };
       return null;
     }
 
@@ -497,7 +581,9 @@
       if (close < 0) return null;
       var label = src.slice(open + 1, close);
 
-      if (!isImg && label[0] === "^" && src[close + 1] !== "(") {
+      // Not inside link text or alt text: a link can't nest, and alt text
+      // can't hold the ↩ target.
+      if (!isImg && !noLinks && label[0] === "^" && src[close + 1] !== "(") {
         var fn = footnoteRef(label.slice(1), ctx);
         if (fn) return { html: put(fn), end: close + 1 };
       }
@@ -658,7 +744,6 @@
       .replace(/[^\p{L}\p{M}\p{N}\p{Pc}\- ]/gu, "")
       .replace(/ /g, "-");
     if (!base) base = "section";
-    if (/^renderdotmd/.test(base)) base = "user-" + base;
     if (!(base in ctx.slugs)) {
       ctx.slugs[base] = 0;
       return base;
@@ -762,14 +847,22 @@
     }
     var raw = RE_HTML_RAW.exec(line);
     if (raw) {
-      var closeRe = new RegExp("</" + raw[1] + "\\s*>", "i");
+      var tag = raw[1].toLowerCase();
+      var closeRe = new RegExp("</" + tag + "\\s*>", "i");
       for (j = i; j < lines.length && !closeRe.test(lines[j]); j++);
-      j = Math.min(j + 1, lines.length);
-      return { html: lines.slice(i, j).join("\n"), end: j };
+      if (j < lines.length) {
+        // A closed <script>/<style> block is never shown; drop it whole.
+        if (tag === "script" || tag === "style") return { html: "", end: j + 1 };
+        return { html: tagFilter(lines.slice(i, j + 1).join("\n")), end: j + 1 };
+      }
+      // Unclosed: CommonMark runs it to the end of the document. End it at
+      // the first blank line instead, shown as text.
+      for (j = i; j < lines.length && !isBlank(lines[j]); j++);
+      return { html: tagFilter(lines.slice(i, j).join("\n")), end: j };
     }
     if (RE_HTML_BLOCK.test(line) || (!inParagraph && RE_HTML_LINE.test(line))) {
       for (j = i; j < lines.length && !isBlank(lines[j]); j++);
-      return { html: lines.slice(i, j).join("\n"), end: j };
+      return { html: tagFilter(lines.slice(i, j).join("\n")), end: j };
     }
     return null;
   }
@@ -1204,16 +1297,16 @@
   }
 
   /** Render Markdown to a sanitized HTML string. */
-  function render(src) {
-    return sanitizeToString(toHtml(src));
+  function render(src, opts) {
+    return sanitizeToString(toHtml(src), opts);
   }
 
   /**
    * Render Markdown to fresh, sanitized nodes owned by `targetDoc`; the
    * way pages should insert output (no string round trip).
    */
-  function renderFragment(src, targetDoc) {
-    return sanitizeToFragment(toHtml(src), targetDoc || document);
+  function renderFragment(src, targetDoc, opts) {
+    return sanitizeToFragment(toHtml(src), targetDoc || document, opts);
   }
 
   /** Sanitize arbitrary HTML to a string with the same allowlist. */

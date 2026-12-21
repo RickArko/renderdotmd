@@ -52,7 +52,11 @@ Chrome and Brave allow no other non-developer install path.)
 - **Reading UX**: light/dark/system themes, narrow/wide width, heading
   anchor links, deep links (`#section`) that land correctly after
   rendering, and print-friendly output.
-- **Popup**: auto-render on/off, theme, width, **Render this page** (force
+- **Remote images are off by default**: an image hosted on another site
+  shows as a placeholder until you click **Load remote images** (this page)
+  or turn on the popup setting (always). Local and same-site images load
+  normally. A Markdown file can't be used as a tracking pixel.
+- **Popup**: auto-render on/off, theme, width, remote images, **Render this page** (force
   any page's text through the renderer), **Show source**, and a
   paste-to-preview box (math and diagrams included).
 
@@ -69,7 +73,19 @@ Chrome and Brave allow no other non-developer install path.)
 - An allowlist covers tags, attributes and classes. URLs are restricted to
   http(s)/mailto/file/relative, plus raster `data:` images. Character
   references are decoded first, so `&#106;avascript:` doesn't slip through.
-- KaTeX runs with `trust: false`. Mermaid runs with `securityLevel: "strict"`.
+- Raw HTML gets GitHub's tagfilter: `<script>`, `<style>`, `<title>`,
+  `<iframe>`, `<textarea>` and other raw-text tags show as text, so a prose
+  mention ("put it in a `<script>` tag") can't swallow the rest of the page.
+- Content ids and names get GitHub's `user-content-` prefix (links to
+  `#section` still work). An unprefixed `id="exports"` would otherwise
+  clobber the `exports` global the vendored bundles test for.
+- KaTeX runs with `trust: false`. Mermaid runs with `securityLevel: "strict"`,
+  and its SVG, like highlight.js's markup, is rebuilt through an allowlist
+  of fresh nodes rather than assigned to `innerHTML`: no event handlers,
+  external links or `url()` fetches survive.
+- `vendor/SHA256SUMS` records every vendored file. `build-zip.sh` refuses
+  to package on a mismatch, and `vendor.py --check` re-derives `vendor/`
+  from the pinned upstream tarballs and compares it byte for byte.
 - [test/xss.md](test/xss.md) is the attack fixture. It contains more than
   40 payloads, and the end-to-end check asserts that none of them fire.
 
@@ -113,7 +129,7 @@ renderdotmd/
 
 | Permission               | Why                                                        |
 | ------------------------ | ---------------------------------------------------------- |
-| `storage`                | Persist theme/width/enabled via `chrome.storage.sync`      |
+| `storage`                | Persist theme/width/remote-images/enabled via `chrome.storage.sync` |
 | `activeTab`              | Popup's Render / Show source acts on the open tab          |
 | `scripting`              | Load the bundled renderers into a tab only when it needs them |
 | `file://, http(s)` hosts | Read the raw Markdown text from the page itself; nothing leaves the machine |
@@ -129,14 +145,16 @@ No toolchain. Edit the files, then reload with ↻ at `brave://extensions`.
 ```bash
 bash scripts/test.sh                 # parser golden cases + stress, headless Chromium
 python3 -I scripts/vendor.py         # re-fetch vendor/ (verifies pinned sha512)
-bash scripts/build-zip.sh            # syntax checks + dist/renderdotmd-<version>.zip
+python3 -I scripts/vendor.py --check # prove vendor/ matches upstream byte for byte
+bash scripts/build-zip.sh            # syntax + vendor checksum checks, then the zip
 ```
 
 `test/parser.html` also runs in any browser if you open it directly.
 
 ## Privacy
 
-Renders locally. No analytics, no remote fonts, no CDNs, no cookies. Settings
+Renders locally. No analytics, no remote fonts, no CDNs, no cookies, and no
+remote images unless you allow them. Settings
 sync through your own Chrome/Brave profile sync only. See [PRIVACY.md](PRIVACY.md).
 
 ## Contributing

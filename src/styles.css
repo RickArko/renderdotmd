@@ -394,6 +394,34 @@ html[data-renderdotmd-width="wide"] #renderdotmd-root {
   height: 14px;
 }
 
+.renderdotmd-filebar .renderdotmd-filebar-btn {
+  margin-left: auto;
+  padding: 3px 10px;
+  font: 500 12px/1.5 var(--rmd-font);
+  color: var(--rmd-muted);
+  background: var(--rmd-bg);
+  border: 1px solid var(--rmd-border);
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.renderdotmd-filebar .renderdotmd-filebar-btn:hover,
+.renderdotmd-filebar .renderdotmd-filebar-btn:focus-visible {
+  color: var(--rmd-fg);
+}
+
+/* A remote image that was not loaded: its alt text in a dashed frame. */
+#renderdotmd-root .renderdotmd-blocked-img {
+  display: inline-block;
+  max-width: 100%;
+  padding: 0 6px;
+  font-size: 85%;
+  color: var(--rmd-muted);
+  border: 1px dashed var(--rmd-border);
+  border-radius: 4px;
+  vertical-align: middle;
+}
+
 #renderdotmd-root .markdown-alert {
   padding: 0.5em 1em;
   border-left: 0.25em solid var(--rmd-alert);

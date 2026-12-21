@@ -1,11 +1,11 @@
 /**
  * popup.js — settings UI + per-tab render/source controls + paste preview.
- * Settings live in chrome.storage.sync: { enabled, theme, width }.
+ * Settings live in chrome.storage.sync: { enabled, theme, width, remoteImages }.
  */
 (function () {
   "use strict";
 
-  var DEFAULTS = { enabled: true, theme: "auto", width: "narrow" };
+  var DEFAULTS = { enabled: true, theme: "auto", width: "narrow", remoteImages: false };
   // Same files as the manifest's content script, injected on demand.
   var CORE_JS = ["src/markdown.js", "src/enhance.js", "src/content.js"];
   var CORE_CSS = ["src/styles.css"];
@@ -17,7 +17,7 @@
   };
 
   var els = {};
-  ["status", "enabled", "theme", "width", "renderBtn", "sourceBtn", "paste", "fileHint"].forEach(function (id) {
+  ["status", "enabled", "theme", "width", "remoteImages", "renderBtn", "sourceBtn", "paste", "fileHint"].forEach(function (id) {
     els[id] = document.getElementById(id);
   });
   els.preview = document.querySelector(".preview");
@@ -57,6 +57,27 @@
     });
   }
 
+  /**
+   * Was this tab rendered by a content script that is now orphaned (the
+   * extension was updated or reloaded since)? Its source is out of reach;
+   * only a reload gets the page back to Markdown.
+   */
+  async function staleRender(tab) {
+    try {
+      var res = await chrome.scripting.executeScript({
+        target: { tabId: tab.id },
+        func: function () {
+          return !!document.getElementById("renderdotmd-root") || document.documentElement.hasAttribute("data-renderdotmd");
+        },
+      });
+      return !!(res && res[0] && res[0].result);
+    } catch (e) {
+      return false;
+    }
+  }
+
+  var needsReload = false;
+
   /** Inject the renderer into a tab the manifest did not match. */
   async function ensureInjected(tab) {
     if (await send(tab, "renderdotmd:state")) return true;
@@ -84,6 +105,13 @@
       return;
     }
     var state = await send(tab, "renderdotmd:state");
+    if ((state && state.stale) || (!state && (await staleRender(tab)))) {
+      needsReload = true;
+      els.status.textContent = "render.md was updated. Reload this tab to render it again.";
+      els.renderBtn.textContent = "Reload tab";
+      els.sourceBtn.disabled = true;
+      return;
+    }
     if (!state) {
       els.status.textContent = "Not a Markdown file. “Render this page” treats its text as Markdown.";
       els.sourceBtn.disabled = true;
@@ -103,6 +131,7 @@
       els.enabled.checked = items.enabled !== false;
       els.theme.value = items.theme || "auto";
       els.width.value = items.width || "narrow";
+      els.remoteImages.checked = items.remoteImages === true;
       applyLook();
     });
   }
@@ -112,6 +141,7 @@
       enabled: els.enabled.checked,
       theme: els.theme.value,
       width: els.width.value,
+      remoteImages: els.remoteImages.checked,
     });
   }
 
@@ -125,10 +155,19 @@
     updatePreview();
   });
   els.width.addEventListener("change", save);
+  els.remoteImages.addEventListener("change", function () {
+    save();
+    updatePreview();
+  });
 
   els.renderBtn.addEventListener("click", async function () {
     var tab = await activeTab();
-    if (tab && (await ensureInjected(tab))) await send(tab, "renderdotmd:render");
+    if (tab && needsReload) {
+      chrome.tabs.reload(tab.id);
+    } else if (tab && (await ensureInjected(tab))) {
+      var res = await send(tab, "renderdotmd:render");
+      if (res && res.stale) chrome.tabs.reload(tab.id);
+    }
     window.close();
   });
 
@@ -165,7 +204,7 @@
   var timer = 0;
   function updatePreview() {
     var md = els.paste.value;
-    els.preview.replaceChildren(window.RenderMd.renderFragment(md, document));
+    els.preview.replaceChildren(window.RenderMd.renderFragment(md, document, { remoteImages: els.remoteImages.checked }));
     if (md.trim() && window.RenderMdEnhance) {
       window.RenderMdEnhance.enhance(els.preview, { load: loadLib, dark: isDark, anchors: false, copy: false });
     }

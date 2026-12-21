@@ -16,7 +16,7 @@
   window.CASES.forEach(function (c) {
     var got;
     try {
-      got = norm(window.RenderMd.render(c[1]));
+      got = norm(window.RenderMd.render(c[1], c[3]));
     } catch (e) {
       got = "THREW " + (e && e.stack ? e.stack : e);
     }
@@ -33,6 +33,10 @@
     ["many backticks", new Array(5001).join("` ")],
     ["many dollars", new Array(5001).join("$a ")],
     ["many asterisks", new Array(10001).join("*a ")],
+    // Unclosed emphasis openers: was quadratic (~100 s for 1 MB of "*a ").
+    ["unclosed emphasis, 1 MB", ["*a ", "**a ", "_a ", "__a ", "~~a ", "***a "].map(function (d) {
+      return new Array(40001).join(d);
+    }).join("")],
     ["deep quotes", new Array(3001).join(">") + " x"],
     ["deep lists", Array.from({ length: 300 }, function (_, i) { return new Array(i * 2 + 1).join(" ") + "- x"; }).join("\n")],
     ["big doc", new Array(2001).join("# H\n\nSome *text* with `code` and [a](b).\n\n- item\n- item\n\n")],

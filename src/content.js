@@ -8,6 +8,10 @@
  *
  * The original <body> children are detached, not destroyed, so
  * "Show source" is instant and lossless.
+ *
+ * Images from other origins are not loaded unless the user allows them
+ * (setting, or the filebar's one-off "Load images" button): a Markdown
+ * file must not be able to act as a tracking pixel.
  */
 (function () {
   "use strict";
@@ -22,7 +26,8 @@
   var MD_PATH = /\.(?:md|markdown|mdown|mkd|mdx)$/i;
   var TEXT_TYPE = /^text\/(?:plain|markdown|x-markdown)$/i;
   var ROOT_ID = "renderdotmd-root";
-  var DEFAULTS = { enabled: true, theme: "auto", width: "narrow" };
+  var CONTENT_PREFIX = "user-content-"; // markdown.js namespaces content ids
+  var DEFAULTS = { enabled: true, theme: "auto", width: "narrow", remoteImages: false };
 
   var settings = Object.assign({}, DEFAULTS);
   var article = null; // the rendered <article>, when showing
@@ -30,6 +35,12 @@
   var originalTitle = "";
   var forced = false; // rendered via the popup on a non-.md page
   var sourceMode = false; // user chose "Show source"; don't auto re-render
+  var rawText = ""; // the Markdown being shown
+  var imagesHere = false; // "Load images" clicked for this page
+  // A render left by an instance of this script that is now orphaned (the
+  // extension was updated or reloaded). Its source is unreachable from this
+  // world, and rendering again would treat the rendered text as Markdown.
+  var stale = !!document.getElementById(ROOT_ID) || document.documentElement.hasAttribute("data-renderdotmd");
   var libs = Object.create(null);
   var darkQuery = window.matchMedia("(prefers-color-scheme: dark)");
 
@@ -84,32 +95,63 @@
     }
   }
 
+  /** Scroll to #x, which content carries as id="user-content-x". */
   function scrollToHash() {
-    if (!location.hash || location.hash.length < 2) return;
+    if (!article || !location.hash || location.hash.length < 2) return;
     var id;
     try {
       id = decodeURIComponent(location.hash.slice(1));
     } catch (e) {
       id = location.hash.slice(1);
     }
-    var el = document.getElementById(id);
-    if (el) el.scrollIntoView();
+    var el = document.getElementById(CONTENT_PREFIX + id) || document.getElementById(id);
+    if (el && article.contains(el)) el.scrollIntoView();
+  }
+
+  /** Fill the article from rawText under the current image policy. */
+  function fillArticle() {
+    article.replaceChildren(
+      RenderMd.renderFragment(rawText, document, { remoteImages: settings.remoteImages === true || imagesHere })
+    );
+    var bar = document.querySelector("body > .renderdotmd-filebar");
+    var old = bar && bar.querySelector(".renderdotmd-filebar-btn");
+    if (old) old.remove();
+    var blocked = article.querySelectorAll(".renderdotmd-blocked-img").length;
+    if (bar && blocked) {
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "renderdotmd-filebar-btn";
+      btn.textContent = "Load " + blocked + (blocked === 1 ? " remote image" : " remote images");
+      btn.title = "Images from other sites are not loaded, so opening a file can't be tracked.";
+      btn.addEventListener("click", function () {
+        imagesHere = true;
+        fillArticle();
+      });
+      bar.appendChild(btn);
+    }
+    scrollToHash();
+    if (Enhance) {
+      Enhance.enhance(article, { load: loadLib, dark: isDark }).then(function () {
+        if (location.hash) scrollToHash(); // diagrams/math may shift layout
+      });
+    }
   }
 
   function render() {
+    if (stale) return;
     if (article) {
       applyLook();
       return;
     }
     var raw = getRawText();
     if (!raw.trim()) return;
+    rawText = raw;
 
     original = Array.prototype.slice.call(document.body.childNodes);
     originalTitle = document.title;
 
     article = document.createElement("article");
     article.id = ROOT_ID;
-    article.appendChild(RenderMd.renderFragment(raw, document));
 
     var bar = document.createElement("header");
     bar.className = "renderdotmd-filebar";
@@ -120,17 +162,11 @@
 
     applyLook();
     document.body.replaceChildren(bar, article);
+    fillArticle();
 
     var h1 = article.querySelector("h1");
     var heading = h1 ? h1.textContent.trim() : "";
     document.title = heading ? heading + " · " + fileName() : fileName();
-
-    scrollToHash();
-    if (Enhance) {
-      Enhance.enhance(article, { load: loadLib, dark: isDark }).then(function () {
-        if (location.hash) scrollToHash(); // diagrams/math may shift layout
-      });
-    }
   }
 
   /** Restore the browser's own plain-text view. */
@@ -142,6 +178,7 @@
     document.title = originalTitle;
     article = null;
     original = null;
+    rawText = "";
     forced = false;
     sourceMode = !!userInitiated;
   }
@@ -155,6 +192,7 @@
   chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
     if (!msg || typeof msg.type !== "string" || sender.id !== chrome.runtime.id) return;
     if (msg.type === "renderdotmd:render") {
+      if (stale) return sendResponse({ rendered: false, stale: true });
       forced = !isMarkdownDoc();
       sourceMode = false;
       render();
@@ -163,7 +201,7 @@
       showSource(true);
       sendResponse({ rendered: false });
     } else if (msg.type === "renderdotmd:state") {
-      sendResponse({ rendered: !!article, markdown: isMarkdownDoc() });
+      sendResponse({ rendered: !!article, markdown: isMarkdownDoc(), stale: stale });
     }
   });
 
@@ -178,10 +216,13 @@
       else if (settings.enabled && !article && !sourceMode && isMarkdownDoc()) render();
     }
     if (article) {
-      if (isDark() !== wasDark) retheme();
+      if (changes.remoteImages) fillArticle();
+      else if (isDark() !== wasDark) retheme();
       else applyLook();
     }
   });
+
+  window.addEventListener("hashchange", scrollToHash);
 
   darkQuery.addEventListener("change", function () {
     if (settings.theme === "auto") retheme();
