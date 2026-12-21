@@ -29,7 +29,8 @@ bypass it, which needs a managed device).
 - **Detailed description:** paste the first three sections of README.md, then:
   "Permissions explained: storage (remember theme/width), activeTab (render
   the open tab on click), page access (read Markdown text to display it —
-  everything stays on your device)."
+  everything stays on your device). Images hosted on other sites are not
+  loaded unless you allow them."
 
 ## Required graphic assets (make once)
 
@@ -47,6 +48,7 @@ doubles as the demo.
 - [ ] `bash scripts/build-zip.sh` green (manifest, syntax, icons)
 - [ ] Version bumped in `manifest.json` for every upload (store rejects reuse)
 - [ ] `PRIVACY.md` hosted at a public URL, linked in listing
-- [ ] No `tmp/`, no API keys, no remote code in the zip (build script excludes them)
+- [ ] No `tmp/`, no API keys, no remote code in the zip (vendored libs ship inside it; build script excludes the rest)
+- [ ] `bash scripts/test.sh` green
 - [ ] Tested the exact zip: `brave://extensions` → Load unpacked → select the
       **unzipped** contents, plus one fresh-profile click-through

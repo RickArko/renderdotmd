@@ -2,3 +2,7 @@
 * text=auto
 *.png binary
 *.zip binary
+# Vendored third-party builds: not ours to diff or review line by line.
+vendor/** -diff linguist-vendored
+# ...but the checksums are reviewable: a change to any vendored file shows here.
+vendor/SHA256SUMS diff -linguist-vendored
