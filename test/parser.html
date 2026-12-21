@@ -1,0 +1,24 @@
+<!doctype html>
+<!--
+  parser.html — zero-dependency test runner for src/markdown.js.
+  Open it in any Chromium browser, or run headless: bash scripts/test.sh
+  The runner writes "RESULT: PASS n" or "RESULT: FAIL k/n" into the page.
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>render.md parser tests</title>
+    <style>
+      body { font: 13px/1.45 ui-monospace, monospace; margin: 24px; }
+      .fail { color: #b00; white-space: pre-wrap; margin: 0 0 12px; }
+      #result { font-weight: bold; }
+    </style>
+  </head>
+  <body>
+    <p id="result">RESULT: RUNNING</p>
+    <div id="log"></div>
+    <script src="../src/markdown.js"></script>
+    <script src="parser.cases.js"></script>
+    <script src="parser.run.js"></script>
+  </body>
+</html>

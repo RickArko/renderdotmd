@@ -1,7 +1,8 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" class="renderdotmd-popup">
   <head>
     <meta charset="utf-8" />
+    <link rel="stylesheet" href="styles.css" />
     <link rel="stylesheet" href="popup.css" />
   </head>
   <body>
@@ -10,8 +11,8 @@
       <p id="status" role="status">Checking this page…</p>
 
       <label class="row">
-        <input type="checkbox" id="enabled" />
         <span>Render Markdown automatically</span>
+        <input type="checkbox" id="enabled" />
       </label>
 
       <label class="row">
@@ -38,16 +39,17 @@
 
       <details>
         <summary>Preview pasted Markdown</summary>
-        <textarea id="paste" rows="5" placeholder="# Paste Markdown here…"></textarea>
-        <div id="preview"></div>
+        <textarea id="paste" rows="6" spellcheck="false" placeholder="# Paste Markdown here…&#10;&#10;$e^{i\pi}+1=0$"></textarea>
+        <div id="renderdotmd-root" class="preview"></div>
       </details>
 
-      <p class="hint">
-        Local files need <b>Allow access to file URLs</b> enabled at
+      <p class="hint" id="fileHint" hidden>
+        Local files need <b>Allow access to file URLs</b>: open
         <code>brave://extensions</code> → render.md → Details.
       </p>
     </main>
     <script src="markdown.js"></script>
+    <script src="enhance.js"></script>
     <script src="popup.js"></script>
   </body>
 </html>

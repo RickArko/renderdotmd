@@ -2,3 +2,5 @@
 * text=auto
 *.png binary
 *.zip binary
+# Vendored third-party builds: not ours to diff or review line by line.
+vendor/** -diff linguist-vendored

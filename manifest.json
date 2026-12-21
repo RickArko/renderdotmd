@@ -2,8 +2,8 @@
   "manifest_version": 3,
   "name": "render.md — clean Markdown viewer",
   "short_name": "render.md",
-  "version": "0.1.0",
-  "description": "Render local and remote Markdown (.md) files as clean, readable pages. No trackers, no network calls, works offline.",
+  "version": "0.2.0",
+  "description": "Render local and remote Markdown (.md) files as clean, readable pages — with math, Mermaid diagrams and code highlighting. Offline, no trackers.",
   "minimum_chrome_version": "116",
   "icons": {
     "16": "icons/icon16.png",
@@ -15,14 +15,22 @@
     "default_title": "render.md",
     "default_popup": "src/popup.html"
   },
+  "background": {
+    "service_worker": "src/background.js"
+  },
   "permissions": ["storage", "activeTab", "scripting"],
   "host_permissions": ["file:///*", "http://*/*", "https://*/*"],
   "content_scripts": [
     {
       "matches": ["file:///*", "http://*/*", "https://*/*"],
-      "js": ["src/markdown.js", "src/content.js"],
+      "include_globs": [
+        "*.md", "*.md?*", "*.MD", "*.MD?*",
+        "*.markdown", "*.markdown?*", "*.MARKDOWN",
+        "*.mkd", "*.mkd?*"
+      ],
+      "js": ["src/markdown.js", "src/enhance.js", "src/content.js"],
       "css": ["src/styles.css"],
-      "run_at": "document_idle",
+      "run_at": "document_end",
       "all_frames": false
     }
   ]

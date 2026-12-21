@@ -8,6 +8,8 @@ render.md renders Markdown documents locally in your browser.
   of any kind. There are no analytics, trackers, remote fonts, or CDNs.
 - **Local processing only.** Markdown text is read from the page you already
   have open and converted to HTML on your device. Nothing leaves your machine.
+  Math (KaTeX), diagrams (Mermaid) and code highlighting (highlight.js) are
+  bundled inside the extension and loaded from it, never from the network.
 - **Stored settings only.** Theme, width, and enabled preferences are saved
   with `chrome.storage.sync`, which syncs through your own browser profile
   (Google/Brave sync) if you have it enabled. These settings contain no
@@ -15,6 +17,8 @@ render.md renders Markdown documents locally in your browser.
 - **Permissions used:**
   - `storage` — persist your display preferences.
   - `activeTab` — let the toolbar popup render (or un-render) the current tab.
+  - `scripting` — load the bundled math/diagram/highlighting code into a
+    Markdown tab only when that document needs it.
   - Host access to `file://`, `http://`, `https://` — read the raw Markdown
     text of pages you visit so it can be displayed. Page content is never
     copied, uploaded, or shared.

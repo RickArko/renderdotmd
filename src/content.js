@@ -1,143 +1,194 @@
 /**
- * content.js — auto-render Markdown documents as clean HTML pages.
+ * content.js — turn a plain-text Markdown view into a rendered page.
  *
- * Strategy: do nothing on normal HTML pages (fast path). When the URL ends
- * in .md/.markdown/… or the document is plain text served from such a URL,
- * swap <body> for a styled <article> and keep the original around so the
- * popup's "Show source" toggle is instant and lossless.
+ * Injected only on Markdown-looking URLs: the manifest's include_globs
+ * keep this script and its CSS off every other page. It renders only when
+ * the document really is the browser's plain-text viewer. A GitHub "blob"
+ * page also ends in .md, but it is text/html and must be left alone.
+ *
+ * The original <body> children are detached, not destroyed, so
+ * "Show source" is instant and lossless.
  */
 (function () {
   "use strict";
 
-  var MD_EXT = /\.(md|markdown|mdown|mkd|mdx)(\?.*)?(#.*)?$/i;
+  // Capture globals before any document content exists (no DOM clobbering).
+  var RenderMd = window.RenderMd;
+  var Enhance = window.RenderMdEnhance;
+  if (!RenderMd || typeof RenderMd.renderFragment !== "function") return;
+  if (window.__renderdotmdContent === true) return; // injected twice
+  window.__renderdotmdContent = true;
+
+  var MD_PATH = /\.(?:md|markdown|mdown|mkd|mdx)$/i;
+  var TEXT_TYPE = /^text\/(?:plain|markdown|x-markdown)$/i;
   var ROOT_ID = "renderdotmd-root";
-  var originalSnapshot = null; // { html, title } captured before first render
-  var forced = false; // user clicked "Render this page" on a non-.md URL
+  var DEFAULTS = { enabled: true, theme: "auto", width: "narrow" };
 
-  var DEFAULTS = { enabled: true, theme: "auto", width: "narrow", raw: false };
+  var settings = Object.assign({}, DEFAULTS);
+  var article = null; // the rendered <article>, when showing
+  var original = null; // detached original body children
+  var originalTitle = "";
+  var forced = false; // rendered via the popup on a non-.md page
+  var sourceMode = false; // user chose "Show source"; don't auto re-render
+  var libs = Object.create(null);
+  var darkQuery = window.matchMedia("(prefers-color-scheme: dark)");
 
-  function getSettings() {
-    return new Promise(function (resolve) {
-      try {
-        chrome.storage.sync.get(DEFAULTS, function (items) {
-          resolve(Object.assign({}, DEFAULTS, items));
+  /** A .md URL displayed by the browser as plain text. */
+  function isMarkdownDoc() {
+    if (!MD_PATH.test(location.pathname)) return false;
+    if (TEXT_TYPE.test(document.contentType || "")) return true;
+    var b = document.body;
+    return !!b && b.children.length === 1 && b.firstElementChild.tagName === "PRE";
+  }
+
+  function isDark() {
+    return settings.theme === "dark" || (settings.theme !== "light" && darkQuery.matches);
+  }
+
+  function applyLook() {
+    var html = document.documentElement;
+    html.setAttribute("data-renderdotmd", isDark() ? "dark" : "light");
+    html.setAttribute("data-renderdotmd-width", settings.width === "wide" ? "wide" : "narrow");
+  }
+
+  /** Ask the service worker to inject a vendored renderer into this frame. */
+  function loadLib(name) {
+    if (!libs[name]) {
+      libs[name] = new Promise(function (resolve, reject) {
+        chrome.runtime.sendMessage({ type: "renderdotmd:lib", name: name }, function (res) {
+          var err = chrome.runtime.lastError;
+          if (err || !res || !res.ok) {
+            delete libs[name];
+            reject(new Error((res && res.error) || (err && err.message) || "could not load " + name));
+          } else {
+            resolve();
+          }
         });
-      } catch (e) {
-        resolve(Object.assign({}, DEFAULTS));
-      }
-    });
+      });
+    }
+    return libs[name];
   }
 
-  /** Heuristic: markdown URL, or plain-text doc that smells like Markdown. */
-  function shouldRender(url, settings) {
-    if (!settings.enabled || settings.raw) return false;
-    if (forced) return true;
-    if (document.getElementById(ROOT_ID)) return true; // already rendered
-    if (MD_EXT.test(url)) return true;
-    return false;
-  }
-
-  /** Extract the raw Markdown text from a plain-text document view. */
   function getRawText() {
     var pre = document.querySelector("body > pre");
-    var el = pre || document.body || document.documentElement;
-    if (!el) return "";
-    // innerText is missing in some document modes; textContent always works.
-    var t = el.innerText ?? el.textContent;
-    return t || "";
+    if (pre) return pre.textContent || ""; // textContent: no layout pass
+    return document.body ? document.body.innerText || "" : "";
   }
 
-  function applyTheme(theme) {
-    var root = document.documentElement;
-    if (theme === "auto") root.removeAttribute("data-renderdotmd-theme");
-    else root.setAttribute("data-renderdotmd-theme", theme);
+  function fileName() {
+    var last = location.pathname.split("/").pop() || "document.md";
+    try {
+      return decodeURIComponent(last);
+    } catch (e) {
+      return last;
+    }
   }
 
-  function applyWidth(root, width) {
-    root.setAttribute("data-width", width === "wide" ? "wide" : "narrow");
+  function scrollToHash() {
+    if (!location.hash || location.hash.length < 2) return;
+    var id;
+    try {
+      id = decodeURIComponent(location.hash.slice(1));
+    } catch (e) {
+      id = location.hash.slice(1);
+    }
+    var el = document.getElementById(id);
+    if (el) el.scrollIntoView();
   }
 
-  /** Swap the document body for the rendered article. Idempotent. */
-  function render(settings) {
-    if (!window.RenderMd) return;
-    var existing = document.getElementById(ROOT_ID);
-    if (existing) {
-      applyTheme(settings.theme);
-      applyWidth(existing, settings.width);
-      document.title = document.title.replace(/ \(source\)$/, "");
+  function render() {
+    if (article) {
+      applyLook();
       return;
     }
     var raw = getRawText();
     if (!raw.trim()) return;
 
-    if (!originalSnapshot) {
-      originalSnapshot = { html: document.documentElement.innerHTML, title: document.title };
-    }
-    var baseName = (location.pathname.split("/").pop() || "README.md").replace(/\.md$/i, "");
-    var article = document.createElement("article");
+    original = Array.prototype.slice.call(document.body.childNodes);
+    originalTitle = document.title;
+
+    article = document.createElement("article");
     article.id = ROOT_ID;
-    article.setAttribute("data-width", settings.width === "wide" ? "wide" : "narrow");
-    article.innerHTML = window.RenderMd.render(raw);
+    article.appendChild(RenderMd.renderFragment(raw, document));
 
-    document.body.innerHTML = "";
-    var name = document.createElement("div");
-    name.className = "renderdotmd-filebar";
-    var safeName = document.createElement("span");
-    safeName.textContent = baseName;
-    name.appendChild(safeName);
-    document.body.appendChild(name);
-    document.body.appendChild(article);
-    applyTheme(settings.theme);
-    document.title = baseName + " — rendered";
-  }
+    var bar = document.createElement("header");
+    bar.className = "renderdotmd-filebar";
+    if (Enhance) bar.appendChild(Enhance.icon("file"));
+    var name = document.createElement("span");
+    name.textContent = fileName();
+    bar.appendChild(name);
 
-  /** Restore the browser's original plain-text view. */
-  function showSource() {
-    if (!originalSnapshot) return;
-    document.documentElement.innerHTML = originalSnapshot.html;
-    document.title = originalSnapshot.title + " (source)";
-    originalSnapshot = null;
-    forced = false;
-  }
+    applyLook();
+    document.body.replaceChildren(bar, article);
 
-  async function refresh() {
-    var settings = await getSettings();
-    if (shouldRender(location.href, settings)) render(settings);
-    else if (settings.raw && document.getElementById(ROOT_ID)) showSource();
-  }
+    var h1 = article.querySelector("h1");
+    var heading = h1 ? h1.textContent.trim() : "";
+    document.title = heading ? heading + " · " + fileName() : fileName();
 
-  // Popup messages: { type: "renderdotmd:render" | "renderdotmd:source" |
-  //                         "renderdotmd:state" }
-  chrome.runtime.onMessage.addListener(function (msg, _sender, sendResponse) {
-    if (!msg || typeof msg.type !== "string" || !msg.type.startsWith("renderdotmd:")) return;
-    if (msg.type === "renderdotmd:render") {
-      forced = true;
-      getSettings().then(function (s) {
-        render(Object.assign({}, s, { raw: false }));
-        sendResponse({ ok: true, rendered: !!document.getElementById(ROOT_ID) });
+    scrollToHash();
+    if (Enhance) {
+      Enhance.enhance(article, { load: loadLib, dark: isDark }).then(function () {
+        if (location.hash) scrollToHash(); // diagrams/math may shift layout
       });
-      return true;
     }
-    if (msg.type === "renderdotmd:source") {
-      showSource();
-      sendResponse({ ok: true });
-      return;
-    }
-    if (msg.type === "renderdotmd:state") {
-      sendResponse({ rendered: !!document.getElementById(ROOT_ID), forced: forced });
-      return;
+  }
+
+  /** Restore the browser's own plain-text view. */
+  function showSource(userInitiated) {
+    if (!article) return;
+    document.body.replaceChildren.apply(document.body, original);
+    document.documentElement.removeAttribute("data-renderdotmd");
+    document.documentElement.removeAttribute("data-renderdotmd-width");
+    document.title = originalTitle;
+    article = null;
+    original = null;
+    forced = false;
+    sourceMode = !!userInitiated;
+  }
+
+  function retheme() {
+    if (!article) return;
+    applyLook();
+    if (Enhance) Enhance.retheme(article, loadLib, isDark());
+  }
+
+  chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
+    if (!msg || typeof msg.type !== "string" || sender.id !== chrome.runtime.id) return;
+    if (msg.type === "renderdotmd:render") {
+      forced = !isMarkdownDoc();
+      sourceMode = false;
+      render();
+      sendResponse({ rendered: !!article });
+    } else if (msg.type === "renderdotmd:source") {
+      showSource(true);
+      sendResponse({ rendered: false });
+    } else if (msg.type === "renderdotmd:state") {
+      sendResponse({ rendered: !!article, markdown: isMarkdownDoc() });
     }
   });
 
-  // Re-render live when settings change in the popup.
-  try {
-    chrome.storage.onChanged.addListener(function (changes, area) {
-      if (area !== "sync") return;
-      if (changes.theme || changes.width || changes.enabled || changes.raw) refresh();
+  chrome.storage.onChanged.addListener(function (changes, area) {
+    if (area !== "sync") return;
+    var wasDark = isDark();
+    Object.keys(DEFAULTS).forEach(function (k) {
+      if (changes[k]) settings[k] = changes[k].newValue === undefined ? DEFAULTS[k] : changes[k].newValue;
     });
-  } catch (e) {
-    /* storage events unavailable — popup reload covers it */
-  }
+    if (changes.enabled) {
+      if (!settings.enabled && article && !forced) showSource(false);
+      else if (settings.enabled && !article && !sourceMode && isMarkdownDoc()) render();
+    }
+    if (article) {
+      if (isDark() !== wasDark) retheme();
+      else applyLook();
+    }
+  });
 
-  refresh();
+  darkQuery.addEventListener("change", function () {
+    if (settings.theme === "auto") retheme();
+  });
+
+  chrome.storage.sync.get(DEFAULTS, function (items) {
+    if (!chrome.runtime.lastError && items) settings = Object.assign({}, DEFAULTS, items);
+    if (settings.enabled && isMarkdownDoc()) render();
+  });
 })();

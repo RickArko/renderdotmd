@@ -47,6 +47,7 @@ doubles as the demo.
 - [ ] `bash scripts/build-zip.sh` green (manifest, syntax, icons)
 - [ ] Version bumped in `manifest.json` for every upload (store rejects reuse)
 - [ ] `PRIVACY.md` hosted at a public URL, linked in listing
-- [ ] No `tmp/`, no API keys, no remote code in the zip (build script excludes them)
+- [ ] No `tmp/`, no API keys, no remote code in the zip (vendored libs ship inside it; build script excludes the rest)
+- [ ] `bash scripts/test.sh` green
 - [ ] Tested the exact zip: `brave://extensions` → Load unpacked → select the
       **unzipped** contents, plus one fresh-profile click-through
